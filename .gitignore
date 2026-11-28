@@ -1,0 +1,3 @@
+﻿__pycache__/
+*.py[cod]
+data/processed/subway_passengers_train.csv

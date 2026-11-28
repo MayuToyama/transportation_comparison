@@ -1,6 +1,15 @@
 import csv
 from pathlib import Path
 
+from subway_fare import (
+    AmbiguousFareError,
+    FareDataError as SubwayFareDataError,
+    RouteNotFoundError,
+    StationNotFoundError,
+    SubwayFareTable,
+    load_fare_table,
+)
+
 
 FARE_COLUMNS = (
     "교통수단",
@@ -92,8 +101,109 @@ def _choose_option(prompt: str, options: list[str]) -> str | None:
     return options[selected_index]
 
 
+def _read_station_name(label: str) -> str | None:
+    try:
+        station_name = input(f"{label} 역 이름을 입력하세요: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print("\n역 선택이 취소되었습니다.")
+        return None
+
+    if not station_name:
+        print("역 이름을 입력해 주세요.")
+        return None
+    return station_name
+
+
+def _resolve_station_name(
+    table: SubwayFareTable,
+    station_name: str,
+) -> str:
+    try:
+        table.station_ids(station_name)
+        return station_name
+    except StationNotFoundError:
+        suffixed_name = station_name + "역"
+        try:
+            table.station_ids(suffixed_name)
+        except StationNotFoundError as error:
+            raise StationNotFoundError(
+                f"운임 CSV에서 '{station_name}' 또는 "
+                f"'{suffixed_name}' 역을 찾을 수 없습니다."
+            ) from error
+        return suffixed_name
+
+
+def _run_subway_route_fare_lookup() -> None:
+    try:
+        table = load_fare_table()
+    except (OSError, UnicodeError, csv.Error, SubwayFareDataError) as error:
+        print(f"지하철 운임 데이터를 읽지 못했습니다: {error}")
+        return
+
+    origin = _read_station_name("출발")
+    if origin is None:
+        return
+    destination = _read_station_name("도착")
+    if destination is None:
+        return
+
+    try:
+        origin = _resolve_station_name(table, origin)
+        destination = _resolve_station_name(table, destination)
+        quote = table.lookup(origin, destination)
+    except AmbiguousFareError as error:
+        fares = {candidate.fare for candidate in error.candidates}
+        if len(fares) == 1:
+            print(f"\n{origin} → {destination} 운임: {fares.pop()}원")
+            print(
+                f"CSV에서 확인된 {len(error.candidates)}개 역 번호 조합의 "
+                "운임이 모두 같습니다."
+            )
+            return
+
+        print(
+            "같은 역명으로 조회된 운임이 서로 달라 하나를 선택하지 "
+            "않았습니다. 후보 경로:"
+        )
+        for candidate in error.candidates:
+            print(
+                f"- {candidate.origin_name} (CSV 역번호 "
+                f"{candidate.origin_station_id}) → "
+                f"{candidate.destination_name} (CSV 역번호 "
+                f"{candidate.destination_station_id}): "
+                f"{candidate.fare}원"
+            )
+        print("CSV에 호선 정보가 없어 역 번호는 후보 구분 정보로만 표시했습니다.")
+        return
+    except RouteNotFoundError as error:
+        print(f"운임을 조회할 수 없습니다: {error}")
+        return
+    except StationNotFoundError as error:
+        print(f"역 이름을 확인해 주세요: {error}")
+        return
+
+    print(
+        f"\n{quote.origin_name}({quote.origin_station_id}) → "
+        f"{quote.destination_name}({quote.destination_station_id}) "
+        f"운임: {quote.fare}원"
+    )
+
+
 def run_fare_comparison(project_root: Path) -> None:
     print("\n[요금 비교]")
+    comparison_type = _choose_option(
+        "요금 비교 기능을 선택해 주세요:",
+        [
+            "기존 요금 비교 (교통수단/승객/결제 방식)",
+            "지하철 구간 운임 조회 (출발역/도착역)",
+        ],
+    )
+    if comparison_type is None:
+        return
+    if comparison_type == "지하철 구간 운임 조회 (출발역/도착역)":
+        _run_subway_route_fare_lookup()
+        return
+
     csv_path = project_root / "data" / "seoul_transit_fares.csv"
     if not csv_path.is_file():
         print("요금 데이터 CSV 파일을 찾을 수 없습니다.")
